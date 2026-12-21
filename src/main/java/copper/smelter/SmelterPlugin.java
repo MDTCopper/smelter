@@ -90,8 +90,9 @@ public class SmelterPlugin implements Plugin<Project> {
         TaskProvider<ValidateCopperModTask> validateTask = registerValidateTask(project, ext, mainSourceSet);
         TaskProvider<PrepareSmelterRunTask> prepareRunTask = registerPrepareRunTask(project, ext);
 
-        registerRunTask(project, ext, mainSourceSet, smelterLoader, prepareRunTask, "runClient", false);
-        registerRunTask(project, ext, mainSourceSet, smelterLoader, prepareRunTask, "runServer", true);
+        registerRunTask(project, ext, mainSourceSet, smelterLoader, prepareRunTask, "runClient", false, false);
+        registerRunTask(project, ext, mainSourceSet, smelterLoader, prepareRunTask, "runServer", true, false);
+        registerRunTask(project, ext, mainSourceSet, smelterLoader, prepareRunTask, "auditMixins", false, true);
 
         project.getTasks().named("check").configure(t -> t.dependsOn(validateTask));
 
@@ -250,16 +251,22 @@ public class SmelterPlugin implements Plugin<Project> {
                                         Configuration smelterLoader,
                                         TaskProvider<PrepareSmelterRunTask> prepareRunTask,
                                         String taskName,
-                                        boolean serverMode) {
+                                        boolean serverMode,
+                                        boolean auditMode) {
         project.getTasks().register(taskName, RunMindustryTask.class, task -> {
             task.setGroup("smelter");
-            task.setDescription(serverMode
-                    ? "Runs a dedicated Mindustry server with Copper Loader and the current mod."
-                    : "Runs the Mindustry client with Copper Loader and the current mod.");
+            if (auditMode) {
+                task.setDescription("Audit all registered Mixins via Copper Loader (--mixin-audit) without launching the game GUI.");
+            } else {
+                task.setDescription(serverMode
+                        ? "Runs a dedicated Mindustry server with Copper Loader and the current mod."
+                        : "Runs the Mindustry client with Copper Loader and the current mod.");
+            }
             task.dependsOn(prepareRunTask, project.getTasks().named("classes"));
             task.getGameVersion().set(ext.getGameVersion());
             task.getLoaderVersion().set(ext.getLoaderVersion());
             task.getServerMode().set(serverMode);
+            task.getAudit().set(auditMode);
             task.getAutoHotSwap().set(ext.getAutoHotSwap());
             task.getExtraJvmArgs().set(ext.getJvmArgs());
             task.getExtraGameArgs().set(ext.getGameArgs());

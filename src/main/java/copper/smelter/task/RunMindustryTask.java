@@ -23,6 +23,10 @@ import java.util.List;
 @DisableCachingByDefault(because = "Launches interactive Mindustry client/server process")
 public abstract class RunMindustryTask extends JavaExec {
 
+    public RunMindustryTask() {
+        getAudit().convention(false);
+    }
+
     @Input
     public abstract Property<String> getGameVersion();
 
@@ -31,6 +35,9 @@ public abstract class RunMindustryTask extends JavaExec {
 
     @Input
     public abstract Property<Boolean> getServerMode();
+
+    @Input
+    public abstract Property<Boolean> getAudit();
 
     @Input
     public abstract Property<Boolean> getAutoHotSwap();
@@ -60,6 +67,7 @@ public abstract class RunMindustryTask extends JavaExec {
         }
         String loaderVersion = getLoaderVersion().get();
         boolean server = Boolean.TRUE.equals(getServerMode().getOrElse(false));
+        boolean audit = Boolean.TRUE.equals(getAudit().getOrElse(false));
 
         GameCacheManager cache = new GameCacheManager(getProject().getGradle().getGradleUserHomeDir());
         File standaloneJar = getLoaderClasspath().getFiles().stream()
@@ -80,7 +88,7 @@ public abstract class RunMindustryTask extends JavaExec {
 
         List<String> jvmArgsList = new ArrayList<>();
         jvmArgsList.add("--enable-native-access=ALL-UNNAMED");
-        if (Boolean.TRUE.equals(getAutoHotSwap().getOrElse(true)) && isJetBrainsRuntime()) {
+        if (!audit && Boolean.TRUE.equals(getAutoHotSwap().getOrElse(true)) && isJetBrainsRuntime()) {
             jvmArgsList.add("-XX:+AllowEnhancedClassRedefinition");
         }
         if (getExtraJvmArgs().isPresent()) {
@@ -98,10 +106,14 @@ public abstract class RunMindustryTask extends JavaExec {
         appArgs.add("--mod-debug-classpath");
         appArgs.add(classesDir.getAbsolutePath());
 
-        List<String> gameArgs = getExtraGameArgs().isPresent() ? getExtraGameArgs().get() : List.of();
-        if (!gameArgs.isEmpty()) {
-            appArgs.add("--");
-            appArgs.addAll(gameArgs);
+        if (audit) {
+            appArgs.add("--mixin-audit");
+        } else {
+            List<String> gameArgs = getExtraGameArgs().isPresent() ? getExtraGameArgs().get() : List.of();
+            if (!gameArgs.isEmpty()) {
+                appArgs.add("--");
+                appArgs.addAll(gameArgs);
+            }
         }
         setArgs(appArgs);
 

@@ -42,11 +42,14 @@ public class SmelterPluginFunctionalTest {
 
                 tasks.register('verifySmelterSetup') {
                     doLast {
-                        ['transformTweakedClasspath', 'validateCopperMod', 'prepareSmelterRun', 'runClient', 'runServer'].each { name ->
+                        ['transformTweakedClasspath', 'validateCopperMod', 'prepareSmelterRun', 'runClient', 'runServer', 'auditMixins'].each { name ->
                             if (tasks.findByName(name) == null) {
                                 throw new GradleException("Missing task: $name")
                             }
                         }
+                        def auditTask = tasks.named('auditMixins').get()
+                        assert auditTask.audit.get() == true
+                        assert auditTask.serverMode.get() == false
                         def compileDeps = configurations.compileOnly.allDependencies.collect { "${it.group}:${it.name}:${it.version}".toString() }
                         assert compileDeps.contains('com.github.MDTCopper.loader:core:0.2.0')
                         assert compileDeps.contains('com.github.MDTCopper.loader:mod:0.2.0')
