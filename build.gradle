@@ -1,0 +1,54 @@
+plugins {
+    id 'java-gradle-plugin'
+    id 'maven-publish'
+}
+
+group = property('group')
+version = property('version')
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+    withSourcesJar()
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+    maven { url = 'https://www.jitpack.io' }
+}
+
+dependencies {
+    implementation "com.github.MDTCopper:Mixin:${property('mixinVersion')}"
+    implementation "org.ow2.asm:asm:${property('asmVersion')}"
+    implementation "org.ow2.asm:asm-tree:${property('asmVersion')}"
+    implementation "com.google.code.gson:gson:${property('gsonVersion')}"
+
+    testImplementation "junit:junit:${property('junitVersion')}"
+    testImplementation gradleTestKit()
+}
+
+gradlePlugin {
+    plugins {
+        smelter {
+            id = 'io.github.mdtcopper.smelter'
+            implementationClass = 'copper.smelter.SmelterPlugin'
+            displayName = 'Copper Smelter'
+            description = 'Gradle plugin for Copper/Mindustry mods with compile-time access widening, mixin interface scanning, validation, and run tasks.'
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(17)
+    options.compilerArgs += ['-Xlint:deprecation']
+}
+
+tasks.withType(Test).configureEach {
+    useJUnit()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat = 'full'
+    }
+}
