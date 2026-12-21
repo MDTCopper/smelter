@@ -30,7 +30,7 @@ import java.util.Map;
 @DisableCachingByDefault(because = "Fast local metadata validation")
 public abstract class ValidateCopperModTask extends DefaultTask {
 
-    private static final String[] REQUIRED_META_FIELDS = {"id", "name", "author", "main", "version"};
+    private static final String[] REQUIRED_STRING_FIELDS = {"id", "name", "author", "version"};
 
     @InputFiles
     @PathSensitive(PathSensitivity.RELATIVE)
@@ -70,12 +70,7 @@ public abstract class ValidateCopperModTask extends DefaultTask {
             errors.add(metaFile.getName() + ": missing 'meta' object");
         } else {
             JsonObject meta = root.getAsJsonObject("meta");
-            for (String field : REQUIRED_META_FIELDS) {
-                JsonElement el = meta.get(field);
-                if (el == null || !el.isJsonPrimitive() || el.getAsString().isBlank()) {
-                    errors.add(metaFile.getName() + ": missing or blank 'meta." + field + "'");
-                }
-            }
+            validateMetaFields(meta, metaFile.getName(), errors);
 
             Map<String, String> mixinRefs = TweakerConfigCollector.extractMixinConfigRefs(root);
             for (Map.Entry<String, String> entry : mixinRefs.entrySet()) {
@@ -99,6 +94,183 @@ public abstract class ValidateCopperModTask extends DefaultTask {
         }
 
         getLogger().lifecycle("Validated {}", metaFile.getName());
+    }
+
+    public static void validateMetaFields(JsonObject meta, String fileName, List<String> errors) {
+        for (String field : REQUIRED_STRING_FIELDS) {
+            JsonElement el = meta.get(field);
+            if (el == null || !el.isJsonPrimitive() || el.getAsString().isBlank()) {
+                errors.add(fileName + ": missing or blank 'meta." + field + "'");
+            }
+        }
+
+        validateMainField(meta, fileName, errors);
+
+        if (meta.has("custom")) {
+            JsonElement customEl = meta.get("custom");
+            if (!customEl.isJsonObject()) {
+                errors.add(fileName + ": 'meta.custom' must be a JSON object");
+            } else {
+                for (Map.Entry<String, JsonElement> entry : customEl.getAsJsonObject().entrySet()) {
+                    String ns = entry.getKey().trim();
+                    if (!isValidCopperModId(ns)) {
+                        errors.add(fileName + ": invalid namespace key in 'meta.custom': '"
+                                + entry.getKey() + "' (expected 'author:modname')");
+                    }
+                }
+            }
+        }
+
+        if (meta.has("languageAdapters")) {
+            JsonElement laEl = meta.get("languageAdapters");
+            if (!laEl.isJsonObject()) {
+                errors.add(fileName + ": 'meta.languageAdapters' must be a JSON object");
+            } else {
+                for (Map.Entry<String, JsonElement> entry : laEl.getAsJsonObject().entrySet()) {
+                    String name = entry.getKey().trim();
+                    if (name.isEmpty()) {
+                        errors.add(fileName + ": empty key in 'meta.languageAdapters'");
+                        continue;
+                    }
+                    if ("default".equals(name)) {
+                        errors.add(fileName + ": cannot override reserved language adapter 'default'");
+                        continue;
+                    }
+                    JsonElement val = entry.getValue();
+                    if (!val.isJsonPrimitive() || !val.getAsJsonPrimitive().isString()
+                            || val.getAsString().isBlank() || containsWhitespace(val.getAsString().trim())) {
+                        errors.add(fileName + ": invalid class name in 'meta.languageAdapters." + name + "'");
+                    }
+                }
+            }
+        }
+
+        if (meta.has("entrypoints")) {
+            JsonElement epEl = meta.get("entrypoints");
+            if (!epEl.isJsonObject()) {
+                errors.add(fileName + ": 'meta.entrypoints' must be a JSON object");
+            } else {
+                for (Map.Entry<String, JsonElement> entry : epEl.getAsJsonObject().entrySet()) {
+                    String key = entry.getKey().trim();
+                    if (key.isEmpty()) {
+                        errors.add(fileName + ": empty key in 'meta.entrypoints'");
+                        continue;
+                    }
+                    JsonElement val = entry.getValue();
+                    if (val.isJsonArray()) {
+                        for (JsonElement item : val.getAsJsonArray()) {
+                            validateEntrypointItem(fileName, key, item, errors);
+                        }
+                    } else {
+                        validateEntrypointItem(fileName, key, val, errors);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void validateMainField(JsonObject meta, String fileName, List<String> errors) {
+        JsonElement el = meta.get("main");
+        if (el == null) {
+            errors.add(fileName + ": missing or blank 'meta.main'");
+            return;
+        }
+        if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+            String main = el.getAsString().trim();
+            if (main.isEmpty()) {
+                errors.add(fileName + ": missing or blank 'meta.main'");
+            } else {
+                validateDefaultDefinition(fileName, "meta.main", main, errors);
+            }
+        } else if (el.isJsonObject()) {
+            JsonObject obj = el.getAsJsonObject();
+            String adapter = "default";
+            if (obj.has("adapter")) {
+                JsonElement a = obj.get("adapter");
+                if (!a.isJsonPrimitive() || !a.getAsJsonPrimitive().isString() || a.getAsString().isBlank()) {
+                    errors.add(fileName + ": 'meta.main.adapter' must be a non-blank string");
+                    return;
+                }
+                adapter = a.getAsString().trim();
+            }
+            JsonElement v = obj.get("value");
+            if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isString() || v.getAsString().isBlank()) {
+                errors.add(fileName + ": missing or blank 'meta.main.value'");
+                return;
+            }
+            if ("default".equals(adapter)) {
+                validateDefaultDefinition(fileName, "meta.main.value", v.getAsString().trim(), errors);
+            }
+        } else {
+            errors.add(fileName + ": 'meta.main' must be a string or an object with 'value'");
+        }
+    }
+
+    private static void validateEntrypointItem(String fileName, String key, JsonElement item, List<String> errors) {
+        String fieldPath = "meta.entrypoints." + key;
+        if (item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
+            validateDefaultDefinition(fileName, fieldPath, item.getAsString().trim(), errors);
+        } else if (item.isJsonObject()) {
+            JsonObject obj = item.getAsJsonObject();
+            String adapter = "default";
+            if (obj.has("adapter")) {
+                JsonElement a = obj.get("adapter");
+                if (!a.isJsonPrimitive() || !a.getAsJsonPrimitive().isString() || a.getAsString().isBlank()) {
+                    errors.add(fileName + ": '" + fieldPath + "' adapter must be a non-blank string");
+                    return;
+                }
+                adapter = a.getAsString().trim();
+            }
+            JsonElement v = obj.get("value");
+            if (v == null || !v.isJsonPrimitive() || !v.getAsJsonPrimitive().isString() || v.getAsString().isBlank()) {
+                errors.add(fileName + ": '" + fieldPath + "' object entry missing non-blank 'value'");
+                return;
+            }
+            if ("default".equals(adapter)) {
+                validateDefaultDefinition(fileName, fieldPath, v.getAsString().trim(), errors);
+            }
+        } else {
+            errors.add(fileName + ": '" + fieldPath + "' must be a string, object, or array");
+        }
+    }
+
+    static boolean isValidCopperModId(String id) {
+        if (id == null || id.isEmpty()) {
+            return false;
+        }
+        String[] parts = id.split(":", -1);
+        if (parts.length != 2 || parts[0].isEmpty() || parts[1].isEmpty()) {
+            return false;
+        }
+        if (id.contains(" ") || id.contains(".") || id.contains("-") || id.contains(",")) {
+            return false;
+        }
+        return !id.startsWith("mindustry:") && !id.equals("mindustry")
+                && !id.startsWith("loader:") && !id.equals("loader");
+    }
+
+    private static void validateDefaultDefinition(String fileName, String fieldPath, String def, List<String> errors) {
+        if (def.isEmpty()) {
+            errors.add(fileName + ": empty definition in '" + fieldPath + "'");
+            return;
+        }
+        if (containsWhitespace(def)) {
+            errors.add(fileName + ": invalid definition in '" + fieldPath + "': " + def);
+            return;
+        }
+        int sep = def.indexOf("::");
+        if (sep >= 0 && (sep == 0 || sep + 2 >= def.length() || def.indexOf("::", sep + 2) >= 0)) {
+            errors.add(fileName + ": invalid member reference in '" + fieldPath + "': " + def);
+        }
+    }
+
+    private static boolean containsWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void validateMixinConfig(File configFile, String refPath, List<String> errors) {

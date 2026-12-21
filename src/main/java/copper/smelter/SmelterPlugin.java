@@ -31,7 +31,7 @@ public class SmelterPlugin implements Plugin<Project> {
 
     public static final String EXTENSION_NAME = "smelter";
     public static final String DEFAULT_LOADER_VERSION = "0.2.0";
-    public static final String DEFAULT_MIXIN_VERSION = "0.2.4";
+    public static final String DEFAULT_MIXIN_VERSION = "0.2.5";
 
     public static final String CONF_LOADER = "smelterLoader";
     public static final String CONF_GAME = "smelterGame";

@@ -57,7 +57,7 @@ public class SmelterPluginFunctionalTest {
                         assert compileDeps.contains('com.github.Anuken.Arc:arc-core:v160.8')
                         assert !configurations.compileOnly.extendsFrom.contains(configurations.modCompileOnly)
                         def apDeps = configurations.annotationProcessor.allDependencies.collect { "${it.group}:${it.name}:${it.version}".toString() }
-                        assert apDeps.contains('com.github.MDTCopper:Mixin:0.2.4:processor') || apDeps.any { it.startsWith('com.github.MDTCopper:Mixin:0.2.4') }
+                        assert apDeps.contains('com.github.MDTCopper:Mixin:0.2.5:processor') || apDeps.any { it.startsWith('com.github.MDTCopper:Mixin:0.2.5') }
                         assert smelter.autoHotSwap.get() == true
                         assert smelter.enforceVisibility.get() == true
                         assert !smelter.mixinVersion.present
