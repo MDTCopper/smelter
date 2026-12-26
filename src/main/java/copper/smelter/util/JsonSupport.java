@@ -1,5 +1,6 @@
 package copper.smelter.util;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -9,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -17,8 +19,12 @@ import java.util.regex.Pattern;
  */
 public final class JsonSupport {
 
+    private static final Gson GSON = new Gson();
     private static final Pattern TRAILING_COMMA = Pattern.compile(",\\s*([}\\]])");
-    private static final Pattern UNQUOTED_KEY = Pattern.compile("(?m)^(\\s*)([A-Za-z_][A-Za-z0-9_.-]*)\\s*:");
+    private static final Pattern UNQUOTED_KEY_LINE = Pattern.compile(
+            "^(\\s*)([A-Za-z_][A-Za-z0-9_.-]*)\\s*:(.*)$");
+    private static final Pattern NUMBER_LITERAL = Pattern.compile(
+            "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$");
 
     private JsonSupport() {
     }
@@ -34,7 +40,7 @@ public final class JsonSupport {
             try {
                 return requireObject(JsonParser.parseString(content), sourceName);
             } catch (JsonSyntaxException ignored) {
-                // Fall back to permissive HJSON-like cleanup below
+                // Fall back to permissive HJSON cleanup below
             }
         }
         String normalized = normalizeHjson(content);
@@ -60,9 +66,52 @@ public final class JsonSupport {
     }
 
     static String normalizeHjson(String input) {
-        String withoutComments = stripComments(input);
-        String withQuotedKeys = quoteUnquotedKeys(withoutComments);
-        return TRAILING_COMMA.matcher(withQuotedKeys).replaceAll("$1");
+        String withoutTripleQuotes = replaceTripleQuotedStrings(input);
+        String withoutComments = stripComments(withoutTripleQuotes);
+        String normalizedLines = normalizeKeyValueLines(withoutComments);
+        return TRAILING_COMMA.matcher(normalizedLines).replaceAll("$1");
+    }
+
+    private static String replaceTripleQuotedStrings(String input) {
+        if (!input.contains("'''")) {
+            return input;
+        }
+        StringBuilder out = new StringBuilder(input.length());
+        int len = input.length();
+        boolean inDoubleQuote = false;
+        for (int i = 0; i < len; i++) {
+            char c = input.charAt(i);
+            if (inDoubleQuote) {
+                out.append(c);
+                if (c == '\\' && i + 1 < len) {
+                    out.append(input.charAt(++i));
+                } else if (c == '"') {
+                    inDoubleQuote = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inDoubleQuote = true;
+                out.append(c);
+            } else if (c == '\'' && i + 2 < len && input.charAt(i + 1) == '\'' && input.charAt(i + 2) == '\'') {
+                int end = input.indexOf("'''", i + 3);
+                if (end < 0) {
+                    out.append(input.substring(i));
+                    break;
+                }
+                String body = input.substring(i + 3, end);
+                if (body.startsWith("\r\n")) {
+                    body = body.substring(2);
+                } else if (body.startsWith("\n")) {
+                    body = body.substring(1);
+                }
+                out.append(GSON.toJson(body));
+                i = end + 2;
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     private static String stripComments(String input) {
@@ -111,13 +160,20 @@ public final class JsonSupport {
         return out.toString();
     }
 
-    private static String quoteUnquotedKeys(String input) {
+    private static String normalizeKeyValueLines(String input) {
         String[] lines = input.split("\n", -1);
-        StringBuilder out = new StringBuilder(input.length() + 16);
+        StringBuilder out = new StringBuilder(input.length() + 32);
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
-            if (!line.trim().startsWith("\"")) {
-                line = UNQUOTED_KEY.matcher(line).replaceFirst("$1\"$2\":");
+            String trimmed = line.trim();
+            if (!trimmed.isEmpty() && !trimmed.startsWith("\"")) {
+                Matcher m = UNQUOTED_KEY_LINE.matcher(line);
+                if (m.matches()) {
+                    String indent = m.group(1);
+                    String key = m.group(2);
+                    String rest = m.group(3);
+                    line = indent + "\"" + key + "\":" + normalizeValueTail(rest);
+                }
             }
             out.append(line);
             if (i < lines.length - 1) {
@@ -125,5 +181,26 @@ public final class JsonSupport {
             }
         }
         return out.toString();
+    }
+
+    private static String normalizeValueTail(String rest) {
+        String trimmed = rest.trim();
+        if (trimmed.isEmpty()) {
+            return rest;
+        }
+        boolean hasTrailingComma = trimmed.endsWith(",");
+        String core = hasTrailingComma ? trimmed.substring(0, trimmed.length() - 1).trim() : trimmed;
+        if (core.isEmpty()
+                || core.startsWith("{")
+                || core.startsWith("[")
+                || core.startsWith("\"")
+                || core.startsWith("'")
+                || "true".equals(core)
+                || "false".equals(core)
+                || "null".equals(core)
+                || NUMBER_LITERAL.matcher(core).matches()) {
+            return rest;
+        }
+        return " " + GSON.toJson(core) + (hasTrailingComma ? "," : "");
     }
 }

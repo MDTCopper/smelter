@@ -19,8 +19,7 @@ import java.nio.file.StandardCopyOption;
  */
 public final class GameCacheManager {
 
-    private static final String USER_AGENT =
-            "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)";
+    private static final String USER_AGENT = "Copper-Smelter/0.1.0 (+https://github.com/MDTCopper/smelter)";
     private static final String MINDUSTRY_RELEASE_BASE =
             "https://github.com/Anuken/Mindustry/releases/download/";
     private static final int MAX_REDIRECTS = 5;
@@ -72,20 +71,25 @@ public final class GameCacheManager {
     }
 
     private void copyAtomic(Path source, Path target) {
+        Path tmp = null;
         try {
             Files.createDirectories(target.getParent());
-            Path tmp = target.resolveSibling(target.getFileName().toString() + ".tmp");
+            tmp = Files.createTempFile(target.getParent(), target.getFileName().toString() + ".", ".tmp");
             Files.copy(source, tmp, StandardCopyOption.REPLACE_EXISTING);
             moveAtomic(tmp, target);
+            tmp = null;
         } catch (IOException e) {
             throw new GradleException("Failed to cache file to " + target + ": " + e.getMessage(), e);
+        } finally {
+            deleteQuietly(tmp);
         }
     }
 
     private void downloadAtomic(String initialUrl, Path target, Logger logger) {
+        Path tmp = null;
         try {
             Files.createDirectories(target.getParent());
-            Path tmp = target.resolveSibling(target.getFileName().toString() + ".tmp");
+            tmp = Files.createTempFile(target.getParent(), target.getFileName().toString() + ".", ".tmp");
             logger.lifecycle("Downloading {} -> {}", initialUrl, target.toAbsolutePath());
 
             String currentUrl = initialUrl;
@@ -122,12 +126,15 @@ public final class GameCacheManager {
                     conn.disconnect();
                 }
                 moveAtomic(tmp, target);
+                tmp = null;
                 logger.lifecycle("Cached {}", target.toAbsolutePath());
                 return;
             }
             throw new GradleException("Too many redirects downloading " + initialUrl);
         } catch (IOException e) {
             throw new GradleException("Failed to download " + initialUrl + ": " + e.getMessage(), e);
+        } finally {
+            deleteQuietly(tmp);
         }
     }
 
@@ -136,6 +143,15 @@ public final class GameCacheManager {
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException ignored) {
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static void deleteQuietly(Path path) {
+        if (path != null) {
+            try {
+                Files.deleteIfExists(path);
+            } catch (IOException ignored) {
+            }
         }
     }
 

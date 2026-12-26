@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import copper.smelter.TweakerConfigCollector;
 import copper.smelter.util.JsonSupport;
+import copper.smelter.visibility.ContainerVisibilityFilter;
 import org.gradle.api.DefaultTask;
 import org.gradle.api.GradleException;
 import org.gradle.api.file.ConfigurableFileCollection;
@@ -45,9 +46,7 @@ public abstract class ValidateCopperModTask extends DefaultTask {
 
     @TaskAction
     public void validate() throws IOException {
-        File projectDir = getProjectDirectory().isPresent()
-                ? getProjectDirectory().get().getAsFile()
-                : getProject().getProjectDir();
+        File projectDir = getProjectDirectory().get().getAsFile();
         List<File> resourceDirs = new ArrayList<>(getResourceDirs().getFiles());
 
         File metaFile = TweakerConfigCollector.findModMetaFile(
@@ -104,7 +103,17 @@ public abstract class ValidateCopperModTask extends DefaultTask {
             }
         }
 
-        validateMainField(meta, fileName, errors);
+        String modId = null;
+        JsonElement idEl = meta.get("id");
+        if (idEl != null && idEl.isJsonPrimitive() && !idEl.getAsString().isBlank()) {
+            modId = idEl.getAsString().trim();
+            if (!isValidCopperModId(modId)) {
+                errors.add(fileName + ": invalid 'meta.id': '" + modId + "' (expected 'author:modname')");
+                modId = null;
+            }
+        }
+
+        validateMainField(meta, modId, fileName, errors);
 
         if (meta.has("custom")) {
             JsonElement customEl = meta.get("custom");
@@ -167,20 +176,97 @@ public abstract class ValidateCopperModTask extends DefaultTask {
                 }
             }
         }
+
+        if (meta.has("extensions")) {
+            JsonElement extEl = meta.get("extensions");
+            if (!extEl.isJsonArray()) {
+                errors.add(fileName + ": 'meta.extensions' must be a JSON array");
+            } else {
+                for (JsonElement item : extEl.getAsJsonArray()) {
+                    if (item == null || !item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
+                        errors.add(fileName + ": invalid entry in 'meta.extensions' (expected package string)");
+                        continue;
+                    }
+                    String pkg = item.getAsString().trim();
+                    if (pkg.isEmpty() || containsWhitespace(pkg) || pkg.contains("/") || pkg.contains("*")) {
+                        errors.add(fileName + ": invalid extension package in 'meta.extensions': '" + pkg + "'");
+                    }
+                }
+            }
+        }
+
+        if (meta.has("exports")) {
+            JsonElement exportsEl = meta.get("exports");
+            if (!exportsEl.isJsonArray()) {
+                errors.add(fileName + ": 'meta.exports' must be a JSON array");
+            } else {
+                ContainerVisibilityFilter validator = new ContainerVisibilityFilter();
+                for (JsonElement item : exportsEl.getAsJsonArray()) {
+                    if (item == null || !item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
+                        errors.add(fileName + ": invalid entry in 'meta.exports' (expected rule string)");
+                        continue;
+                    }
+                    validateFilterRule(validator, fileName, "meta.exports", item.getAsString(), errors);
+                }
+            }
+        }
+
+        if (meta.has("imports")) {
+            JsonElement importsEl = meta.get("imports");
+            if (!importsEl.isJsonObject()) {
+                errors.add(fileName + ": 'meta.imports' must be a JSON object");
+            } else {
+                ContainerVisibilityFilter validator = new ContainerVisibilityFilter();
+                for (Map.Entry<String, JsonElement> entry : importsEl.getAsJsonObject().entrySet()) {
+                    String fieldPath = "meta.imports." + entry.getKey();
+                    JsonElement val = entry.getValue();
+                    if (val == null || val.isJsonNull()) {
+                        continue;
+                    }
+                    if (val.isJsonPrimitive() && val.getAsJsonPrimitive().isString()) {
+                        validateFilterRule(validator, fileName, fieldPath, val.getAsString(), errors);
+                    } else if (val.isJsonArray()) {
+                        for (JsonElement item : val.getAsJsonArray()) {
+                            if (item == null || !item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
+                                errors.add(fileName + ": invalid rule in '" + fieldPath + "'");
+                                continue;
+                            }
+                            validateFilterRule(validator, fileName, fieldPath, item.getAsString(), errors);
+                        }
+                    } else {
+                        errors.add(fileName + ": '" + fieldPath + "' must be a rule string or array");
+                    }
+                }
+            }
+        }
     }
 
-    private static void validateMainField(JsonObject meta, String fileName, List<String> errors) {
+    private static void validateFilterRule(ContainerVisibilityFilter validator,
+                                           String fileName,
+                                           String fieldPath,
+                                           String rule,
+                                           List<String> errors) {
+        try {
+            validator.addRule(rule);
+        } catch (RuntimeException e) {
+            errors.add(fileName + ": invalid class filter rule in '" + fieldPath + "': '" + rule + "'");
+        }
+    }
+
+    private static void validateMainField(JsonObject meta, String modId, String fileName, List<String> errors) {
         JsonElement el = meta.get("main");
         if (el == null) {
             errors.add(fileName + ": missing or blank 'meta.main'");
             return;
         }
+        String defaultMainDef = null;
+        String fieldPath = "meta.main";
         if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
             String main = el.getAsString().trim();
             if (main.isEmpty()) {
                 errors.add(fileName + ": missing or blank 'meta.main'");
             } else {
-                validateDefaultDefinition(fileName, "meta.main", main, errors);
+                defaultMainDef = main;
             }
         } else if (el.isJsonObject()) {
             JsonObject obj = el.getAsJsonObject();
@@ -199,10 +285,26 @@ public abstract class ValidateCopperModTask extends DefaultTask {
                 return;
             }
             if ("default".equals(adapter)) {
-                validateDefaultDefinition(fileName, "meta.main.value", v.getAsString().trim(), errors);
+                defaultMainDef = v.getAsString().trim();
+                fieldPath = "meta.main.value";
             }
         } else {
             errors.add(fileName + ": 'meta.main' must be a string or an object with 'value'");
+            return;
+        }
+
+        if (defaultMainDef != null) {
+            int before = errors.size();
+            validateDefaultDefinition(fileName, fieldPath, defaultMainDef, errors);
+            if (errors.size() == before && modId != null) {
+                int sep = defaultMainDef.indexOf("::");
+                String className = sep < 0 ? defaultMainDef : defaultMainDef.substring(0, sep);
+                String expectedPrefix = modId.replace(':', '.') + ".";
+                if (!className.startsWith(expectedPrefix)) {
+                    errors.add(fileName + ": '" + fieldPath + "' class '" + className
+                            + "' must start with '" + expectedPrefix + "'");
+                }
+            }
         }
     }
 

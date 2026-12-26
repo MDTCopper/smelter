@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.zip.ZipFile;
 
 /**
  * Compile-time container visibility filter matching Copper Loader's {@code ClassFilter}
@@ -144,7 +145,7 @@ public final class ContainerVisibilityFilter {
         if (jarFile == null || !jarFile.isFile()) {
             return null;
         }
-        try (JarFile jar = new JarFile(jarFile)) {
+        try (JarFile jar = new JarFile(jarFile, false, ZipFile.OPEN_READ, Runtime.version())) {
             JarEntry entry = jar.getJarEntry("copper.mod.json");
             boolean isHjson = false;
             if (entry == null) {

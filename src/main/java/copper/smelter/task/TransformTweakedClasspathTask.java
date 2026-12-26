@@ -56,12 +56,10 @@ public abstract class TransformTweakedClasspathTask extends DefaultTask {
     @PathSensitive(PathSensitivity.NAME_ONLY)
     public abstract ConfigurableFileCollection getModCompileOnlyJars();
 
-    @InputFiles
-    @PathSensitive(PathSensitivity.RELATIVE)
+    @Internal
     public abstract ConfigurableFileCollection getSourceRoots();
 
-    @InputFiles
-    @PathSensitive(PathSensitivity.RELATIVE)
+    @Internal
     public abstract ConfigurableFileCollection getResourceDirs();
 
     @InputFiles
@@ -91,13 +89,12 @@ public abstract class TransformTweakedClasspathTask extends DefaultTask {
         cleanDirectory(outDir.toPath());
         Files.createDirectories(outDir.toPath());
 
-        File projectDir = getProjectDirectory().isPresent()
-                ? getProjectDirectory().get().getAsFile()
-                : getProject().getProjectDir();
+        File projectDir = getProjectDirectory().get().getAsFile();
 
         Set<File> sourceRoots = getSourceRoots().getFiles();
         Set<File> resourceDirs = getResourceDirs().getFiles();
         String explicitModMetaPath = getModMetaFilePath().getOrNull();
+        Set<File> gameJars = getInputJars().getFiles();
         Set<File> modJars = getModCompileOnlyJars().getFiles();
         boolean enforceVisibility = Boolean.TRUE.equals(getEnforceVisibility().getOrElse(true));
 
@@ -107,7 +104,8 @@ public abstract class TransformTweakedClasspathTask extends DefaultTask {
                 resourceDirs,
                 explicitModMetaPath,
                 modJars,
-                null);
+                null,
+                gameJars);
 
         Map<String, ContainerVisibilityFilter> importsByMod = Collections.emptyMap();
         if (enforceVisibility) {
@@ -125,7 +123,7 @@ public abstract class TransformTweakedClasspathTask extends DefaultTask {
 
         // 1. Game JARs (Mindustry / Arc): only emit when access/interface tweaks apply.
         if (!config.isEmpty()) {
-            for (File jar : getInputJars().getFiles()) {
+            for (File jar : gameJars) {
                 if (jar == null || !jar.isFile() || !jar.getName().endsWith(".jar")) {
                     continue;
                 }
@@ -220,6 +218,7 @@ public abstract class TransformTweakedClasspathTask extends DefaultTask {
                     }
                 }
                 JarEntry outEntry = new JarEntry(name);
+                outEntry.setTime(0L);
                 jos.putNextEntry(outEntry);
                 if (!entry.isDirectory()) {
                     try (InputStream in = jar.getInputStream(entry)) {

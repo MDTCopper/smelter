@@ -10,8 +10,8 @@ import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.Dependency;
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier;
 import org.gradle.api.artifacts.result.ResolvedComponentResult;
+import org.gradle.api.file.ArchiveOperations;
 import org.gradle.api.file.DuplicatesStrategy;
-import org.gradle.api.file.FileCollection;
 import org.gradle.api.file.FileTree;
 import org.gradle.api.plugins.JavaPluginExtension;
 import org.gradle.api.tasks.SourceSet;
@@ -20,9 +20,11 @@ import org.gradle.api.tasks.TaskProvider;
 import org.gradle.api.tasks.compile.JavaCompile;
 import org.gradle.jvm.tasks.Jar;
 
+import javax.inject.Inject;
 import java.io.File;
 import java.net.URI;
-import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
  * Gradle plugin ({@code com.github.MDTCopper.smelter}) for Copper / Mindustry mods.
@@ -35,7 +37,15 @@ public class SmelterPlugin implements Plugin<Project> {
     public static final String CONF_LOADER = "smelterLoader";
     public static final String CONF_GAME = "smelterGame";
     public static final String CONF_MOD_COMPILE_ONLY = "modCompileOnly";
+    public static final String CONF_MOD_RUNTIME_ONLY = "modRuntimeOnly";
     public static final String CONF_INCLUDE = "smelterInclude";
+
+    private final ArchiveOperations archiveOperations;
+
+    @Inject
+    public SmelterPlugin(ArchiveOperations archiveOperations) {
+        this.archiveOperations = archiveOperations;
+    }
 
     @Override
     public void apply(Project project) {
@@ -53,7 +63,7 @@ public class SmelterPlugin implements Plugin<Project> {
             cfg.setTransitive(false);
             cfg.setCanBeConsumed(false);
             cfg.setCanBeResolved(true);
-            cfg.setDescription("Copper Loader standalone runtime JAR used by runClient / runServer.");
+            cfg.setDescription("Copper Loader standalone runtime JAR used by runClient / runServer / auditMixins.");
         });
 
         Configuration smelterGame = project.getConfigurations().create(CONF_GAME, cfg -> {
@@ -65,7 +75,13 @@ public class SmelterPlugin implements Plugin<Project> {
         Configuration modCompileOnly = project.getConfigurations().create(CONF_MOD_COMPILE_ONLY, cfg -> {
             cfg.setCanBeConsumed(false);
             cfg.setCanBeResolved(true);
-            cfg.setDescription("Copper mods and vanilla Mindustry mod JARs available at compile time; eligible for visibility filtering, access widening, and Mixin interface injection (Copper mods are also scanned for @Mixin interfaces).");
+            cfg.setDescription("Copper mods and vanilla Mindustry mod JARs available at compile time; eligible for visibility filtering, access widening, and Mixin interface injection.");
+        });
+
+        Configuration modRuntimeOnly = project.getConfigurations().create(CONF_MOD_RUNTIME_ONLY, cfg -> {
+            cfg.setCanBeConsumed(false);
+            cfg.setCanBeResolved(true);
+            cfg.setDescription("Mod JARs staged into <runDir>/copper/mods/ for runClient / runServer / auditMixins debugging.");
         });
 
         Configuration smelterInclude = project.getConfigurations().create(CONF_INCLUDE, cfg -> {
@@ -86,7 +102,7 @@ public class SmelterPlugin implements Plugin<Project> {
         TaskProvider<TransformTweakedClasspathTask> transformTask = registerTransformTask(
                 project, ext, mainSourceSet, smelterGame, modCompileOnly);
         TaskProvider<ValidateCopperModTask> validateTask = registerValidateTask(project, ext, mainSourceSet);
-        TaskProvider<PrepareSmelterRunTask> prepareRunTask = registerPrepareRunTask(project, ext);
+        TaskProvider<PrepareSmelterRunTask> prepareRunTask = registerPrepareRunTask(project, ext, modRuntimeOnly);
 
         registerRunTask(project, ext, mainSourceSet, smelterLoader, prepareRunTask, "runClient", false, false);
         registerRunTask(project, ext, mainSourceSet, smelterLoader, prepareRunTask, "runServer", true, false);
@@ -103,6 +119,24 @@ public class SmelterPlugin implements Plugin<Project> {
             compileJava.dependsOn(transformTask);
             compileJava.setClasspath(tweakedJars.plus(compileJava.getClasspath()));
         });
+
+        // Also wire Kotlin compile task if kotlin-jvm is applied
+        project.getTasks().matching(t -> "compileKotlin".equals(t.getName()))
+                .configureEach(t -> t.dependsOn(transformTask));
+
+        // Lazily attach Mixin annotationProcessor via Provider (never resolves during afterEvaluate / unrelated tasks)
+        project.getDependencies().addProvider("annotationProcessor", project.provider(() -> {
+            String explicitMixin = ext.getMixinVersion().getOrNull();
+            if (explicitMixin != null && !explicitMixin.isBlank()) {
+                return "com.github.MDTCopper:Mixin:" + explicitMixin + ":processor";
+            }
+            String loaderVersion = ext.getLoaderVersion().getOrNull();
+            if (loaderVersion != null && !loaderVersion.isBlank()) {
+                String resolvedMixin = resolveMixinVersion(project, loaderVersion);
+                return "com.github.MDTCopper:Mixin:" + resolvedMixin + ":processor";
+            }
+            return null;
+        }));
 
         project.afterEvaluate(p -> configureDependencies(p, ext, smelterLoader, smelterGame));
     }
@@ -121,18 +155,12 @@ public class SmelterPlugin implements Plugin<Project> {
         String gameVersion = ext.getGameVersion().getOrNull();
 
         if (loaderVersion != null && !loaderVersion.isBlank()) {
-            String mixinVersion = resolveMixinVersion(project, ext, loaderVersion);
             project.getDependencies().add("compileOnly", "com.github.MDTCopper.loader:core:" + loaderVersion);
             project.getDependencies().add("compileOnly", "com.github.MDTCopper.loader:mod:" + loaderVersion);
-            project.getDependencies().add("annotationProcessor", "com.github.MDTCopper:Mixin:" + mixinVersion + ":processor");
             project.getDependencies().add(smelterLoader.getName(), "com.github.MDTCopper.loader:standalone:" + loaderVersion);
         } else {
             project.getLogger().warn(
                     "smelter.loaderVersion is not set; Copper Loader dependencies were not added.");
-            String explicitMixin = ext.getMixinVersion().getOrNull();
-            if (explicitMixin != null && !explicitMixin.isBlank()) {
-                project.getDependencies().add("annotationProcessor", "com.github.MDTCopper:Mixin:" + explicitMixin + ":processor");
-            }
         }
 
         if (gameVersion != null && !gameVersion.isBlank()) {
@@ -146,11 +174,7 @@ public class SmelterPlugin implements Plugin<Project> {
         }
     }
 
-    private static String resolveMixinVersion(Project project, SmelterExtension ext, String loaderVersion) {
-        String explicit = ext.getMixinVersion().getOrNull();
-        if (explicit != null && !explicit.isBlank()) {
-            return explicit;
-        }
+    private static String resolveMixinVersion(Project project, String loaderVersion) {
         try {
             Dependency coreDep = project.getDependencies()
                     .create("com.github.MDTCopper.loader:core:" + loaderVersion);
@@ -182,11 +206,12 @@ public class SmelterPlugin implements Plugin<Project> {
         return DEFAULT_MIXIN_VERSION;
     }
 
-    private static void configureJarTask(Project project, Configuration smelterInclude) {
+    private void configureJarTask(Project project, Configuration smelterInclude) {
+        ArchiveOperations archives = this.archiveOperations;
         project.getTasks().named("jar", Jar.class).configure(jar -> {
             jar.dependsOn(smelterInclude);
             jar.from(project.provider(() -> smelterInclude.getFiles().stream()
-                    .map(file -> file.isDirectory() ? file : project.zipTree(file))
+                    .map(file -> file.isDirectory() ? file : archives.zipTree(file))
                     .toList()), spec -> {
                 spec.exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "module-info.class");
             });
@@ -195,6 +220,17 @@ public class SmelterPlugin implements Plugin<Project> {
             });
             jar.setDuplicatesStrategy(DuplicatesStrategy.EXCLUDE);
         });
+    }
+
+    private static Set<File> collectCodeSourceRoots(SourceSet mainSourceSet) {
+        Set<File> roots = new LinkedHashSet<>(mainSourceSet.getJava().getSrcDirs());
+        Set<File> resDirs = mainSourceSet.getResources().getSrcDirs();
+        for (File dir : mainSourceSet.getAllSource().getSrcDirs()) {
+            if (!resDirs.contains(dir)) {
+                roots.add(dir);
+            }
+        }
+        return roots;
     }
 
     private static TaskProvider<TransformTweakedClasspathTask> registerTransformTask(
@@ -211,16 +247,16 @@ public class SmelterPlugin implements Plugin<Project> {
             task.getModMetaFilePath().set(ext.getModMetaFile());
             task.getEnforceVisibility().set(ext.getEnforceVisibility());
 
-            FileCollection gameInputJars = smelterGame.filter(file -> {
-                String name = file.getName();
-                return name.endsWith(".jar") && (name.contains("Mindustry") || name.contains("core-") || name.contains("arc-core"));
-            });
-
-            task.getInputJars().from(gameInputJars);
+            task.getInputJars().from(smelterGame.filter(file -> file.getName().endsWith(".jar")));
             task.getModCompileOnlyJars().from(modCompileOnly);
-            task.getSourceRoots().from(mainSourceSet.getJava().getSrcDirs());
+            task.getSourceRoots().from(project.provider(() -> collectCodeSourceRoots(mainSourceSet)));
             task.getResourceDirs().from(mainSourceSet.getResources().getSrcDirs());
-            task.getSourceFiles().from(mainSourceSet.getJava().getAsFileTree().matching(f -> f.include("**/*.java")));
+            // Narrow @InputFiles strictly to configured Mixin source files so edits to unrelated business classes preserve cache hits
+            task.getSourceFiles().from(project.provider(() -> TweakerConfigCollector.locateAllMixinSources(
+                    project.getProjectDir(),
+                    collectCodeSourceRoots(mainSourceSet),
+                    mainSourceSet.getResources().getSrcDirs(),
+                    ext.getModMetaFile().getOrNull())));
             task.getConfigFiles().from(project.fileTree(project.getProjectDir(), f -> f.include("copper.mod.json", "copper.mod.hjson")));
             task.getConfigFiles().from(mainSourceSet.getResources().getAsFileTree().matching(f -> f.include("**/*.json", "**/*.hjson")));
         });
@@ -241,13 +277,15 @@ public class SmelterPlugin implements Plugin<Project> {
 
     private static TaskProvider<PrepareSmelterRunTask> registerPrepareRunTask(
             Project project,
-            SmelterExtension ext) {
+            SmelterExtension ext,
+            Configuration modRuntimeOnly) {
         TaskProvider<Jar> jarTask = project.getTasks().named("jar", Jar.class);
         return project.getTasks().register("prepareSmelterRun", PrepareSmelterRunTask.class, task -> {
             task.setGroup("smelter");
-            task.setDescription("Copies the built mod JAR into <runDir>/copper/mods/mod-to-debug.jar.");
+            task.setDescription("Copies the built mod JAR and modRuntimeOnly dependencies into <runDir>/copper/mods/.");
             task.dependsOn(jarTask);
             task.getModJar().set(jarTask.flatMap(Jar::getArchiveFile));
+            task.getRuntimeModJars().from(modRuntimeOnly);
             task.getTargetModJar().set(ext.getRunDir().file("copper/mods/mod-to-debug.jar"));
         });
     }
@@ -278,6 +316,7 @@ public class SmelterPlugin implements Plugin<Project> {
             task.getExtraJvmArgs().set(ext.getJvmArgs());
             task.getExtraGameArgs().set(ext.getGameArgs());
             task.getRunDir().set(ext.getRunDir());
+            task.getGradleUserHomeDir().set(project.getGradle().getGradleUserHomeDir());
             task.getMainClassesDir().set(project.provider(() -> {
                 File dir = mainSourceSet.getJava().getDestinationDirectory().get().getAsFile();
                 return project.getLayout().getProjectDirectory().dir(dir.getAbsolutePath());

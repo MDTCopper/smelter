@@ -1,6 +1,5 @@
 package copper.smelter;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import copper.smelter.util.JsonSupport;
@@ -11,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -19,7 +19,7 @@ import java.util.Set;
 
 /**
  * Collects {@code access} rules and auto-scanned {@code interfaces} rules from a mod's
- * {@code copper.mod.json} / {@code copper.mod.hjson}, unified mixin config files, Java sources,
+ * {@code copper.mod.json} / {@code copper.mod.hjson}, unified mixin config files, JVM sources,
  * and {@code modCompileOnly} dependency JARs (both Copper mods and vanilla Mindustry mods;
  * vanilla mod JARs without {@code @Mixin} classes are safely scanned with 0 errors).
  */
@@ -115,8 +115,41 @@ public final class TweakerConfigCollector {
     }
 
     /**
+     * Locates all source files referenced by all mixin configs in {@code copper.mod.json} / {@code copper.mod.hjson}.
+     * Used to narrow Gradle task {@code @InputFiles} so edits to unrelated business classes do not invalidate cache.
+     */
+    public static Set<File> locateAllMixinSources(File projectDir,
+                                                  Collection<File> sourceRoots,
+                                                  Collection<File> resourceDirs,
+                                                  String explicitModMetaPath) {
+        Set<File> mixinSourceFiles = new LinkedHashSet<>();
+        try {
+            File metaFile = findModMetaFile(projectDir, resourceDirs, explicitModMetaPath);
+            if (metaFile == null) {
+                return mixinSourceFiles;
+            }
+            JsonObject metaJson = JsonSupport.parseFile(metaFile);
+            Map<String, String> refs = extractMixinConfigRefs(metaJson);
+            for (String refPath : refs.values()) {
+                File configFile = resolveMixinConfigFile(projectDir, resourceDirs, refPath);
+                if (configFile == null || !configFile.isFile()) {
+                    continue;
+                }
+                JsonObject envelope = JsonSupport.parseFile(configFile);
+                JsonObject configObj = envelope.has("config") && envelope.get("config").isJsonObject()
+                        ? envelope.getAsJsonObject("config")
+                        : envelope;
+                mixinSourceFiles.addAll(locateMixinSources(configObj, sourceRoots));
+            }
+        } catch (Exception ignored) {
+            // Defer parse errors to task execution / validateCopperMod
+        }
+        return mixinSourceFiles;
+    }
+
+    /**
      * Collects a merged {@link AccessConfig} from the mod metadata, unified mixin configs,
-     * mod Java mixin sources, and dependency mod JARs.
+     * mod JVM mixin sources, and dependency mod JARs.
      */
     public static AccessConfig collect(File projectDir,
                                        Collection<File> sourceRoots,
@@ -124,6 +157,21 @@ public final class TweakerConfigCollector {
                                        String explicitModMetaPath,
                                        Collection<File> modCompileOnlyJars,
                                        Set<String> activeSides) throws IOException {
+        return collect(projectDir, sourceRoots, resourceDirs, explicitModMetaPath,
+                modCompileOnlyJars, activeSides, Collections.emptyList());
+    }
+
+    /**
+     * Collects a merged {@link AccessConfig} with additional {@code classpathJars} for wildcard import
+     * resolution in {@link MixinInterfaceScanner}.
+     */
+    public static AccessConfig collect(File projectDir,
+                                       Collection<File> sourceRoots,
+                                       Collection<File> resourceDirs,
+                                       String explicitModMetaPath,
+                                       Collection<File> modCompileOnlyJars,
+                                       Set<String> activeSides,
+                                       Collection<File> classpathJars) throws IOException {
         AccessConfig combined = AccessConfig.EMPTY;
         Set<File> mixinSourceFiles = new LinkedHashSet<>();
 
@@ -158,8 +206,15 @@ public final class TweakerConfigCollector {
         }
 
         if (!mixinSourceFiles.isEmpty()) {
+            List<File> allLookupJars = new ArrayList<>();
+            if (classpathJars != null) {
+                allLookupJars.addAll(classpathJars);
+            }
+            if (modCompileOnlyJars != null) {
+                allLookupJars.addAll(modCompileOnlyJars);
+            }
             Map<String, List<String>> scannedFromSources =
-                    MixinInterfaceScanner.scanSourceFiles(mixinSourceFiles, sourceRoots);
+                    MixinInterfaceScanner.scanSourceFiles(mixinSourceFiles, sourceRoots, allLookupJars);
             if (!scannedFromSources.isEmpty()) {
                 combined = combined.withAddedInterfaces(scannedFromSources);
             }
@@ -196,11 +251,16 @@ public final class TweakerConfigCollector {
 
         for (String name : classNames) {
             String fullName = pkg.isEmpty() ? name : (name.startsWith(pkg + ".") ? name : pkg + "." + name);
-            String relPath = fullName.replace('.', '/') + ".java";
+            String relBase = fullName.replace('.', '/');
             for (File root : sourceRoots) {
-                File candidate = new File(root, relPath);
-                if (candidate.isFile()) {
-                    files.add(candidate);
+                File javaCandidate = new File(root, relBase + ".java");
+                if (javaCandidate.isFile()) {
+                    files.add(javaCandidate);
+                    break;
+                }
+                File ktCandidate = new File(root, relBase + ".kt");
+                if (ktCandidate.isFile()) {
+                    files.add(ktCandidate);
                     break;
                 }
             }

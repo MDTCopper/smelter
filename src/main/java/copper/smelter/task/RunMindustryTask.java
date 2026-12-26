@@ -4,6 +4,7 @@ import copper.smelter.GameCacheManager;
 import org.gradle.api.GradleException;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
+import org.gradle.api.model.ObjectFactory;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
 import org.gradle.api.tasks.Classpath;
@@ -13,6 +14,7 @@ import org.gradle.api.tasks.JavaExec;
 import org.gradle.api.tasks.Optional;
 import org.gradle.work.DisableCachingByDefault;
 
+import javax.inject.Inject;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +28,9 @@ public abstract class RunMindustryTask extends JavaExec {
     public RunMindustryTask() {
         getAudit().convention(false);
     }
+
+    @Inject
+    protected abstract ObjectFactory getObjects();
 
     @Input
     public abstract Property<String> getGameVersion();
@@ -56,6 +61,9 @@ public abstract class RunMindustryTask extends JavaExec {
     @Internal
     public abstract DirectoryProperty getMainClassesDir();
 
+    @Internal
+    public abstract DirectoryProperty getGradleUserHomeDir();
+
     @Classpath
     public abstract ConfigurableFileCollection getLoaderClasspath();
 
@@ -63,13 +71,16 @@ public abstract class RunMindustryTask extends JavaExec {
     public void exec() {
         String gameVersion = getGameVersion().getOrNull();
         if (gameVersion == null || gameVersion.isBlank()) {
-            throw new GradleException("smelter.gameVersion must be set (e.g. gameVersion = 'v160.8')");
+            throw new GradleException("smelter.gameVersion must be set (e.g. gameVersion = 'v160.9')");
         }
-        String loaderVersion = getLoaderVersion().get();
+        String loaderVersion = getLoaderVersion().getOrNull();
+        if (loaderVersion == null || loaderVersion.isBlank()) {
+            throw new GradleException("smelter.loaderVersion must be set (e.g. loaderVersion = '<commit-hash>')");
+        }
         boolean server = Boolean.TRUE.equals(getServerMode().getOrElse(false));
         boolean audit = Boolean.TRUE.equals(getAudit().getOrElse(false));
 
-        GameCacheManager cache = new GameCacheManager(getProject().getGradle().getGradleUserHomeDir());
+        GameCacheManager cache = new GameCacheManager(getGradleUserHomeDir().get().getAsFile());
         File standaloneJar = getLoaderClasspath().getFiles().stream()
                 .filter(f -> f.isFile() && f.getName().endsWith(".jar"))
                 .findFirst()
@@ -83,7 +94,7 @@ public abstract class RunMindustryTask extends JavaExec {
         File debugModJar = PrepareSmelterRunTask.debugModJarPath(runDir);
         File classesDir = getMainClassesDir().get().getAsFile();
 
-        setClasspath(getProject().files(cachedLoader));
+        setClasspath(getObjects().fileCollection().from(cachedLoader));
         setWorkingDir(runDir);
 
         List<String> jvmArgsList = new ArrayList<>();

@@ -103,7 +103,7 @@ public class SmelterPluginFunctionalTest {
                     "name": "Val Mod",
                     "author": "Dev",
                     "version": "1.0.0",
-                    "main": "example.ValMod",
+                    "main": "example.val.ValMod",
                     "mixins": {
                       "mindustry": "mixins/mindustry.json"
                     }

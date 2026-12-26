@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,7 +26,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Discovers Mixin-injected interfaces from both Java source files and dependency mod JARs
+ * Discovers Mixin-injected interfaces from both Java/JVM source files and dependency mod JARs
  * so mod authors do not have to duplicate {@code interfaces} lists in JSON.
  */
 public final class MixinInterfaceScanner {
@@ -35,8 +36,8 @@ public final class MixinInterfaceScanner {
     private static final Pattern PACKAGE_PATTERN = Pattern.compile("\\bpackage\\s+([A-Za-z_][A-Za-z0-9_.]*)\\s*;");
     private static final Pattern IMPORT_PATTERN = Pattern.compile("\\bimport\\s+(static\\s+)?([A-Za-z_][A-Za-z0-9_.*]*)\\s*;");
     private static final Pattern MIXIN_ANNOTATION_START = Pattern.compile("@(?:org\\.spongepowered\\.asm\\.mixin\\.)?Mixin\\s*\\(");
-    private static final Pattern CLASS_DECL_PATTERN = Pattern.compile(
-            "\\bclass\\s+[A-Za-z_][A-Za-z0-9_]*(?:\\s*<[^{]*?>)?(?:\\s+extends\\s+[^{]+?)?\\s+implements\\s+([^{]+?)\\s*\\{",
+    private static final Pattern TYPE_DECL_PATTERN = Pattern.compile(
+            "\\b(class|enum|interface)\\s+[A-Za-z_][A-Za-z0-9_]*(?:\\s*<[^{]*?>)?(?:\\s+extends\\s+([^{]+?))?(?:\\s+implements\\s+([^{]+?))?\\s*\\{",
             Pattern.DOTALL);
     private static final Pattern CLASS_LITERAL_PATTERN = Pattern.compile("([A-Za-z_][A-Za-z0-9_.$]*)\\s*\\.\\s*class\\b");
     private static final Pattern TARGETS_ARRAY_PATTERN = Pattern.compile("\\btargets\\s*=\\s*\\{([^}]*)}");
@@ -50,7 +51,7 @@ public final class MixinInterfaceScanner {
      * Scans Mixin Java source files without extra source roots for same-package resolution.
      */
     public static Map<String, List<String>> scanSourceFiles(Collection<File> sourceFiles) throws IOException {
-        return scanSourceFiles(sourceFiles, Collections.emptyList());
+        return scanSourceFiles(sourceFiles, Collections.emptyList(), Collections.emptyList());
     }
 
     /**
@@ -59,16 +60,27 @@ public final class MixinInterfaceScanner {
      */
     public static Map<String, List<String>> scanSourceFiles(Collection<File> sourceFiles,
                                                             Collection<File> sourceRoots) throws IOException {
+        return scanSourceFiles(sourceFiles, sourceRoots, Collections.emptyList());
+    }
+
+    /**
+     * Scans Mixin Java source files and resolves simple type names using imports, package,
+     * {@code sourceRoots}, and {@code classpathJars} (for wildcard imports into game/dependency JARs).
+     */
+    public static Map<String, List<String>> scanSourceFiles(Collection<File> sourceFiles,
+                                                            Collection<File> sourceRoots,
+                                                            Collection<File> classpathJars) throws IOException {
         Map<String, List<String>> result = new LinkedHashMap<>();
         if (sourceFiles == null || sourceFiles.isEmpty()) {
             return result;
         }
+        Set<String> classpathClasses = indexJarClassNames(classpathJars);
         for (File file : sourceFiles) {
             if (file == null || !file.isFile()) {
                 continue;
             }
             String raw = Files.readString(file.toPath(), StandardCharsets.UTF_8);
-            Map<String, List<String>> fileMap = scanSourceText(raw, sourceRoots);
+            Map<String, List<String>> fileMap = scanSourceText(raw, sourceRoots, classpathClasses);
             mergeInto(result, fileMap);
         }
         return result;
@@ -78,12 +90,21 @@ public final class MixinInterfaceScanner {
      * Scans a single Java source file's content.
      */
     public static Map<String, List<String>> scanSourceText(String rawSource, Collection<File> sourceRoots) {
+        return scanSourceText(rawSource, sourceRoots, Collections.emptySet());
+    }
+
+    /**
+     * Scans a single Java source file's content with optional indexed classpath class names
+     * (dot-separated, e.g. {@code "mindustry.world.Block"}) for wildcard import resolution.
+     */
+    public static Map<String, List<String>> scanSourceText(String rawSource,
+                                                           Collection<File> sourceRoots,
+                                                           Set<String> classpathClasses) {
         Map<String, List<String>> result = new LinkedHashMap<>();
         if (rawSource == null || rawSource.isEmpty()) {
             return result;
         }
 
-        // Preserve string literals for @Mixin(targets = "..."), strip comments and char literals
         String cleanWithStrings = stripCommentsOnly(rawSource);
 
         String pkg = "";
@@ -110,24 +131,33 @@ public final class MixinInterfaceScanner {
             }
         }
 
-        List<String> targets = extractMixinTargets(cleanWithStrings, pkg, explicitImports, wildcardImports, sourceRoots);
-        if (targets.isEmpty()) {
-            return result;
-        }
+        // Scan every @Mixin(...) declaration in the file (supports top-level, inner, enum, and interface mixins)
+        Matcher startMatcher = MIXIN_ANNOTATION_START.matcher(cleanWithStrings);
+        while (startMatcher.find()) {
+            int openParen = startMatcher.end() - 1;
+            int closeParen = findMatchingParen(cleanWithStrings, openParen);
+            if (closeParen < 0) {
+                continue;
+            }
+            String args = cleanWithStrings.substring(openParen + 1, closeParen);
+            List<String> targets = extractTargetsFromArgs(args, pkg, explicitImports, wildcardImports, sourceRoots, classpathClasses);
+            if (targets.isEmpty()) {
+                continue;
+            }
 
-        // Strip string literals before matching class declaration
-        String cleanNoStrings = stripStringLiterals(cleanWithStrings);
-        List<String> interfaces = extractImplementedInterfaces(cleanNoStrings, pkg, explicitImports, wildcardImports, sourceRoots);
-        if (interfaces.isEmpty()) {
-            return result;
-        }
+            String tailNoStrings = stripStringLiterals(cleanWithStrings.substring(closeParen + 1));
+            List<String> interfaces = extractImplementedInterfaces(
+                    tailNoStrings, pkg, explicitImports, wildcardImports, sourceRoots, classpathClasses);
+            if (interfaces.isEmpty()) {
+                continue;
+            }
 
-        for (String target : targets) {
-            result.computeIfAbsent(target, k -> new ArrayList<>());
-            List<String> list = result.get(target);
-            for (String iface : interfaces) {
-                if (!list.contains(iface)) {
-                    list.add(iface);
+            for (String target : targets) {
+                List<String> list = result.computeIfAbsent(target, k -> new ArrayList<>());
+                for (String iface : interfaces) {
+                    if (!list.contains(iface)) {
+                        list.add(iface);
+                    }
                 }
             }
         }
@@ -187,6 +217,29 @@ public final class MixinInterfaceScanner {
         return merged;
     }
 
+    private static Set<String> indexJarClassNames(Collection<File> classpathJars) throws IOException {
+        if (classpathJars == null || classpathJars.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> classes = new HashSet<>();
+        for (File jarFile : classpathJars) {
+            if (jarFile == null || !jarFile.isFile() || !jarFile.getName().endsWith(".jar")) {
+                continue;
+            }
+            try (JarFile jar = new JarFile(jarFile)) {
+                Enumeration<JarEntry> entries = jar.entries();
+                while (entries.hasMoreElements()) {
+                    JarEntry entry = entries.nextElement();
+                    String name = entry.getName();
+                    if (!entry.isDirectory() && name.endsWith(".class")) {
+                        classes.add(name.substring(0, name.length() - 6).replace('/', '.'));
+                    }
+                }
+            }
+        }
+        return classes;
+    }
+
     private static void mergeInto(Map<String, List<String>> dest, Map<String, List<String>> src) {
         if (src == null || src.isEmpty()) {
             return;
@@ -236,27 +289,17 @@ public final class MixinInterfaceScanner {
         return new ArrayList<>(targets);
     }
 
-    private static List<String> extractMixinTargets(String source,
-                                                    String pkg,
-                                                    Map<String, String> explicitImports,
-                                                    List<String> wildcardImports,
-                                                    Collection<File> sourceRoots) {
-        Matcher startMatcher = MIXIN_ANNOTATION_START.matcher(source);
-        if (!startMatcher.find()) {
-            return Collections.emptyList();
-        }
-        int openParen = startMatcher.end() - 1;
-        int closeParen = findMatchingParen(source, openParen);
-        if (closeParen < 0) {
-            return Collections.emptyList();
-        }
-        String args = source.substring(openParen + 1, closeParen);
-
+    private static List<String> extractTargetsFromArgs(String args,
+                                                       String pkg,
+                                                       Map<String, String> explicitImports,
+                                                       List<String> wildcardImports,
+                                                       Collection<File> sourceRoots,
+                                                       Set<String> classpathClasses) {
         Set<String> targets = new LinkedHashSet<>();
         Matcher classLit = CLASS_LITERAL_PATTERN.matcher(args);
         while (classLit.find()) {
             String rawType = classLit.group(1).trim();
-            targets.add(resolveTypeName(rawType, pkg, explicitImports, wildcardImports, sourceRoots));
+            targets.add(resolveTypeName(rawType, pkg, explicitImports, wildcardImports, sourceRoots, classpathClasses));
         }
 
         Matcher arrTargets = TARGETS_ARRAY_PATTERN.matcher(args);
@@ -274,27 +317,31 @@ public final class MixinInterfaceScanner {
         return new ArrayList<>(targets);
     }
 
-    private static List<String> extractImplementedInterfaces(String source,
+    private static List<String> extractImplementedInterfaces(String tailAfterMixin,
                                                              String pkg,
                                                              Map<String, String> explicitImports,
                                                              List<String> wildcardImports,
-                                                             Collection<File> sourceRoots) {
-        Matcher m = CLASS_DECL_PATTERN.matcher(source);
+                                                             Collection<File> sourceRoots,
+                                                             Set<String> classpathClasses) {
+        Matcher m = TYPE_DECL_PATTERN.matcher(tailAfterMixin);
         if (!m.find()) {
             return Collections.emptyList();
         }
-        String implClause = m.group(1);
-        List<String> parts = splitTopLevelCommas(implClause);
+        String kind = m.group(1);
+        String clause = "interface".equals(kind) ? m.group(2) : m.group(3);
+        if (clause == null || clause.isBlank()) {
+            return Collections.emptyList();
+        }
+        List<String> parts = splitTopLevelCommas(clause);
         Set<String> result = new LinkedHashSet<>();
         for (String part : parts) {
             String stripped = stripGenerics(part).trim();
             if (stripped.isEmpty()) {
                 continue;
             }
-            // Strip any annotations on the type use
             stripped = stripped.replaceAll("@[A-Za-z0-9_.$]+(?:\\([^)]*\\))?\\s*", "").trim();
             if (!stripped.isEmpty()) {
-                result.add(resolveTypeName(stripped, pkg, explicitImports, wildcardImports, sourceRoots));
+                result.add(resolveTypeName(stripped, pkg, explicitImports, wildcardImports, sourceRoots, classpathClasses));
             }
         }
         return new ArrayList<>(result);
@@ -304,7 +351,8 @@ public final class MixinInterfaceScanner {
                                           String pkg,
                                           Map<String, String> explicitImports,
                                           List<String> wildcardImports,
-                                          Collection<File> sourceRoots) {
+                                          Collection<File> sourceRoots,
+                                          Set<String> classpathClasses) {
         String type = rawType.trim();
         if (type.contains("$")) {
             return type.replace('/', '.');
@@ -330,6 +378,17 @@ public final class MixinInterfaceScanner {
                 }
             }
         }
+        if (classpathClasses != null && !classpathClasses.isEmpty()) {
+            if (!pkg.isEmpty() && classpathClasses.contains(pkg + "." + type)) {
+                return pkg + "." + type;
+            }
+            for (String wildPkg : wildcardImports) {
+                String candidate = wildPkg + "." + type;
+                if (classpathClasses.contains(candidate)) {
+                    return candidate;
+                }
+            }
+        }
         if (!pkg.isEmpty()) {
             return pkg + "." + type;
         }
@@ -337,9 +396,9 @@ public final class MixinInterfaceScanner {
     }
 
     private static boolean existsInSourceRoots(String pkg, String simpleName, Collection<File> sourceRoots) {
-        String rel = pkg.replace('.', '/') + "/" + simpleName + ".java";
+        String base = pkg.replace('.', '/') + "/" + simpleName;
         for (File root : sourceRoots) {
-            if (root != null && new File(root, rel).isFile()) {
+            if (root != null && (new File(root, base + ".java").isFile() || new File(root, base + ".kt").isFile())) {
                 return true;
             }
         }
