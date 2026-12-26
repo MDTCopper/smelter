@@ -31,7 +31,7 @@ dependencies {
 gradlePlugin {
     plugins {
         smelter {
-            id = 'io.github.mdtcopper.smelter'
+            id = 'com.github.MDTCopper.smelter'
             implementationClass = 'copper.smelter.SmelterPlugin'
             displayName = 'Copper Smelter'
             description = 'Gradle plugin for Copper/Mindustry mods with compile-time access widening, mixin interface scanning, validation, and run tasks.'

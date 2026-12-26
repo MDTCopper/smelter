@@ -25,7 +25,7 @@ import java.net.URI;
 import java.util.List;
 
 /**
- * Gradle plugin ({@code io.github.mdtcopper.smelter}) for Copper / Mindustry mods.
+ * Gradle plugin ({@code com.github.MDTCopper.smelter}) for Copper / Mindustry mods.
  */
 public class SmelterPlugin implements Plugin<Project> {
 

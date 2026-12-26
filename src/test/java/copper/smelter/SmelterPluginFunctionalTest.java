@@ -33,7 +33,7 @@ public class SmelterPluginFunctionalTest {
 
         Files.writeString(new File(projectDir, "build.gradle").toPath(), """
                 plugins {
-                    id 'io.github.mdtcopper.smelter'
+                    id 'com.github.MDTCopper.smelter'
                 }
 
                 smelter {
@@ -87,7 +87,7 @@ public class SmelterPluginFunctionalTest {
                 "rootProject.name = 'validate-mod'\n", StandardCharsets.UTF_8);
         Files.writeString(new File(projectDir, "build.gradle").toPath(), """
                 plugins {
-                    id 'io.github.mdtcopper.smelter'
+                    id 'com.github.MDTCopper.smelter'
                 }
 
                 smelter {
@@ -203,7 +203,7 @@ public class SmelterPluginFunctionalTest {
 
         String buildGradleTemplate = """
                 plugins {
-                    id 'io.github.mdtcopper.smelter'
+                    id 'com.github.MDTCopper.smelter'
                 }
 
                 smelter {
