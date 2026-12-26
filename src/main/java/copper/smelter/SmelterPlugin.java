@@ -30,7 +30,6 @@ import java.util.List;
 public class SmelterPlugin implements Plugin<Project> {
 
     public static final String EXTENSION_NAME = "smelter";
-    public static final String DEFAULT_LOADER_VERSION = "0.2.0";
     public static final String DEFAULT_MIXIN_VERSION = "0.2.5";
 
     public static final String CONF_LOADER = "smelterLoader";
@@ -43,7 +42,6 @@ public class SmelterPlugin implements Plugin<Project> {
         project.getPlugins().apply("java-library");
 
         SmelterExtension ext = project.getExtensions().create(EXTENSION_NAME, SmelterExtension.class);
-        ext.getLoaderVersion().convention(DEFAULT_LOADER_VERSION);
         ext.getIncludeArc().convention(true);
         ext.getRunDir().convention(project.getLayout().getProjectDirectory().dir(".mindustry"));
         ext.getAutoHotSwap().convention(true);
@@ -119,14 +117,23 @@ public class SmelterPlugin implements Plugin<Project> {
                                               SmelterExtension ext,
                                               Configuration smelterLoader,
                                               Configuration smelterGame) {
-        String loaderVersion = ext.getLoaderVersion().get();
-        String mixinVersion = resolveMixinVersion(project, ext, loaderVersion);
+        String loaderVersion = ext.getLoaderVersion().getOrNull();
         String gameVersion = ext.getGameVersion().getOrNull();
 
-        project.getDependencies().add("compileOnly", "com.github.MDTCopper.loader:core:" + loaderVersion);
-        project.getDependencies().add("compileOnly", "com.github.MDTCopper.loader:mod:" + loaderVersion);
-        project.getDependencies().add("annotationProcessor", "com.github.MDTCopper:Mixin:" + mixinVersion + ":processor");
-        project.getDependencies().add(smelterLoader.getName(), "com.github.MDTCopper.loader:standalone:" + loaderVersion);
+        if (loaderVersion != null && !loaderVersion.isBlank()) {
+            String mixinVersion = resolveMixinVersion(project, ext, loaderVersion);
+            project.getDependencies().add("compileOnly", "com.github.MDTCopper.loader:core:" + loaderVersion);
+            project.getDependencies().add("compileOnly", "com.github.MDTCopper.loader:mod:" + loaderVersion);
+            project.getDependencies().add("annotationProcessor", "com.github.MDTCopper:Mixin:" + mixinVersion + ":processor");
+            project.getDependencies().add(smelterLoader.getName(), "com.github.MDTCopper.loader:standalone:" + loaderVersion);
+        } else {
+            project.getLogger().warn(
+                    "smelter.loaderVersion is not set; Copper Loader dependencies were not added.");
+            String explicitMixin = ext.getMixinVersion().getOrNull();
+            if (explicitMixin != null && !explicitMixin.isBlank()) {
+                project.getDependencies().add("annotationProcessor", "com.github.MDTCopper:Mixin:" + explicitMixin + ":processor");
+            }
+        }
 
         if (gameVersion != null && !gameVersion.isBlank()) {
             project.getDependencies().add(smelterGame.getName(), "com.github.Anuken.Mindustry:core:" + gameVersion);

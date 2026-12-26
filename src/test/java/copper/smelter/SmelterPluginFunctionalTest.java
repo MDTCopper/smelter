@@ -38,6 +38,7 @@ public class SmelterPluginFunctionalTest {
 
                 smelter {
                     gameVersion = 'v160.8'
+                    loaderVersion = '7a6a312'
                 }
 
                 tasks.register('verifySmelterSetup') {
@@ -51,8 +52,8 @@ public class SmelterPluginFunctionalTest {
                         assert auditTask.audit.get() == true
                         assert auditTask.serverMode.get() == false
                         def compileDeps = configurations.compileOnly.allDependencies.collect { "${it.group}:${it.name}:${it.version}".toString() }
-                        assert compileDeps.contains('com.github.MDTCopper.loader:core:0.2.0')
-                        assert compileDeps.contains('com.github.MDTCopper.loader:mod:0.2.0')
+                        assert compileDeps.contains('com.github.MDTCopper.loader:core:7a6a312')
+                        assert compileDeps.contains('com.github.MDTCopper.loader:mod:7a6a312')
                         assert compileDeps.contains('com.github.Anuken.Mindustry:core:v160.8')
                         assert compileDeps.contains('com.github.Anuken.Arc:arc-core:v160.8')
                         assert !configurations.compileOnly.extendsFrom.contains(configurations.modCompileOnly)

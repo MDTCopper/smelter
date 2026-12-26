@@ -15,7 +15,7 @@ public abstract class SmelterExtension {
     public abstract Property<String> getGameVersion();
 
     /**
-     * Copper Loader version (default {@code "0.2.0"}).
+     * Required Copper Loader version or JitPack commit hash (e.g. {@code "7a6a312"}).
      */
     public abstract Property<String> getLoaderVersion();
 
