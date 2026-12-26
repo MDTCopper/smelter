@@ -192,16 +192,7 @@ public final class TweakerConfigCollector {
         }
 
         Set<String> classNames = new LinkedHashSet<>();
-        JsonElement mixinsEl = configObj.get("mixins");
-        if (mixinsEl.isJsonArray()) {
-            addStringArray(mixinsEl.getAsJsonArray(), classNames);
-        } else if (mixinsEl.isJsonObject()) {
-            for (Map.Entry<String, JsonElement> entry : mixinsEl.getAsJsonObject().entrySet()) {
-                if (entry.getValue() != null && entry.getValue().isJsonArray()) {
-                    addStringArray(entry.getValue().getAsJsonArray(), classNames);
-                }
-            }
-        }
+        collectMixinNames(configObj.get("mixins"), classNames);
 
         for (String name : classNames) {
             String fullName = pkg.isEmpty() ? name : (name.startsWith(pkg + ".") ? name : pkg + "." + name);
@@ -217,13 +208,22 @@ public final class TweakerConfigCollector {
         return files;
     }
 
-    private static void addStringArray(JsonArray array, Set<String> out) {
-        for (JsonElement el : array) {
-            if (el != null && el.isJsonPrimitive()) {
-                String val = el.getAsString().trim();
-                if (!val.isEmpty()) {
-                    out.add(val);
-                }
+    private static void collectMixinNames(JsonElement el, Set<String> out) {
+        if (el == null || el.isJsonNull()) {
+            return;
+        }
+        if (el.isJsonPrimitive()) {
+            String val = el.getAsString().trim();
+            if (!val.isEmpty()) {
+                out.add(val);
+            }
+        } else if (el.isJsonArray()) {
+            for (JsonElement item : el.getAsJsonArray()) {
+                collectMixinNames(item, out);
+            }
+        } else if (el.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : el.getAsJsonObject().entrySet()) {
+                collectMixinNames(entry.getValue(), out);
             }
         }
     }
